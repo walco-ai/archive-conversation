@@ -1,5 +1,5 @@
-import type { Reference } from "./pack.ts";
-import type { Block, Conversation } from "./types.ts";
+import type { Reference } from "./manifest.ts";
+import type { Block, Conversation, Message } from "./types.ts";
 
 const LIMIT = 4000;
 
@@ -14,13 +14,14 @@ function clip(text: string): string {
   return `${text.slice(0, LIMIT)}\n[... ${text.length - LIMIT} more characters, see conversation.json]`;
 }
 
+const LABEL_KEYS = ["file_path", "path", "command", "url", "title", "description", "query"];
+
 function toolLabel(name: string, input: unknown): string {
-  if (typeof input === "object" && input !== null) {
-    const record = input as Record<string, unknown>;
-    for (const key of ["file_path", "path", "command", "url", "title", "description", "query"]) {
-      const value = record[key];
-      if (typeof value === "string") return `${name}: ${value.split("\n")[0]?.slice(0, 100) ?? ""}`;
-    }
+  if (typeof input !== "object" || input === null) return name;
+  const record = input as Record<string, unknown>;
+  for (const key of LABEL_KEYS) {
+    const value = record[key];
+    if (typeof value === "string") return `${name}: ${value.split("\n")[0]?.slice(0, 100) ?? ""}`;
   }
   return name;
 }
@@ -44,8 +45,7 @@ function escapeHtml(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** Renders the conversation as Markdown for a human or an agent to read in order. */
-export function renderMarkdown(conversation: Conversation, references: readonly Reference[] = conversation.references.map((url) => ({ url, archived: null }))): string {
+function headerLines(conversation: Conversation, references: readonly Reference[]): string[] {
   const lines: string[] = [`# ${conversation.title}`, ""];
   lines.push(`- Source: ${conversation.kind}`);
   if (conversation.startedAt !== undefined) lines.push(`- Period: ${conversation.startedAt} to ${conversation.endedAt ?? "?"}`);
@@ -63,15 +63,28 @@ export function renderMarkdown(conversation: Conversation, references: readonly 
     for (const r of references) lines.push(`  - ${r.url}${r.archived !== null ? ` (in \`${r.archived}\`)` : " (not in the archive)"}`);
   }
   lines.push("");
-  for (const message of conversation.messages) {
-    const parts = message.blocks.map(renderBlock).filter((p): p is string => p !== undefined && p !== "");
-    if (parts.length === 0) continue;
-    const onlyResults = message.blocks.every((b) => b.kind === "tool_result");
-    if (!onlyResults) {
-      const role = message.summary === true ? "Summary of earlier turns (written at compaction)" : message.role === "user" ? "User" : "Assistant";
-      lines.push("---", "", `## ${role}${message.timestamp !== undefined ? ` · ${message.timestamp}` : ""}`, "");
-    }
-    for (const part of parts) lines.push(part, "");
+  return lines;
+}
+
+function roleLabel(message: Message): string {
+  if (message.summary === true) return "Summary of earlier turns (written at compaction)";
+  return message.role === "user" ? "User" : "Assistant";
+}
+
+function messageLines(message: Message): string[] {
+  const parts = message.blocks.map(renderBlock).filter((p): p is string => p !== undefined && p !== "");
+  if (parts.length === 0) return [];
+  const lines: string[] = [];
+  if (!message.blocks.every((b) => b.kind === "tool_result")) {
+    const at = message.timestamp !== undefined ? ` · ${message.timestamp}` : "";
+    lines.push("---", "", `## ${roleLabel(message)}${at}`, "");
   }
+  for (const part of parts) lines.push(part, "");
+  return lines;
+}
+
+/** Renders the conversation as Markdown for a human or an agent to read in order. */
+export function renderMarkdown(conversation: Conversation, references: readonly Reference[] = conversation.references.map((url) => ({ url, archived: null }))): string {
+  const lines = [...headerLines(conversation, references), ...conversation.messages.flatMap(messageLines)];
   return `${lines.join("\n").trimEnd()}\n`;
 }

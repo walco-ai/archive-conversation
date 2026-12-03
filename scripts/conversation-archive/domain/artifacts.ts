@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import type { ArchivedFile } from "./types.ts";
 
@@ -6,6 +5,16 @@ interface Entry {
   content: string | undefined;
   versions: number;
   origin: string;
+}
+
+/** Reads a file of the machine the archiver runs on; undefined when the path does not exist. */
+export type DiskReader = (path: string) => Uint8Array | undefined;
+
+/** A string replacement of one file. */
+export interface Edit {
+  readonly oldText: string;
+  readonly newText: string;
+  readonly all: boolean;
 }
 
 /**
@@ -21,54 +30,53 @@ export class ArtifactStore {
     this.entries.set(key, { content, versions: (entry?.versions ?? 0) + 1, origin });
   }
 
-  replace(key: string, oldText: string, newText: string, all: boolean, origin: string): void {
+  replace(key: string, edit: Edit, origin: string): void {
     const entry = this.entries.get(key);
     if (entry === undefined || entry.content === undefined) {
       this.entries.set(key, { content: undefined, versions: (entry?.versions ?? 0) + 1, origin: entry?.origin ?? origin });
       return;
     }
-    const at = entry.content.indexOf(oldText);
+    const at = entry.content.indexOf(edit.oldText);
     if (at < 0) {
       this.warnings.push(`${key}: an edit did not apply (text to replace not found); later edits may be off`);
       return;
     }
-    entry.content = all
-      ? entry.content.split(oldText).join(newText)
-      : entry.content.slice(0, at) + newText + entry.content.slice(at + oldText.length);
+    entry.content = edit.all
+      ? entry.content.split(edit.oldText).join(edit.newText)
+      : entry.content.slice(0, at) + edit.newText + entry.content.slice(at + edit.oldText.length);
     entry.versions += 1;
   }
 
   /**
    * Returns the recovered files with archive-relative paths. A file edited but never written in
-   * full is read from disk when `diskFallback` is set and the path exists, otherwise reported.
+   * full is read with `disk` when one is given and the path exists, otherwise reported.
    */
-  finish(diskFallback: boolean): ArchivedFile[] {
+  finish(disk: DiskReader | null): ArchivedFile[] {
     const keys = [...this.entries.keys()];
     const rename = relativePaths(keys);
     const files: ArchivedFile[] = [];
     for (const key of keys) {
       const entry = this.entries.get(key);
       if (entry === undefined) continue;
-      let content: string | Uint8Array | undefined = entry.content;
-      if (content === undefined) {
-        if (diskFallback && key.startsWith("/") && existsSync(key)) {
-          content = readFileSync(key);
-          this.warnings.push(`${key}: edited but never written in full in the conversation; taken from disk as it is now`);
-        } else {
-          this.warnings.push(`${key}: edited but never written in full in the conversation; content not recoverable`);
-          continue;
-        }
-      }
+      const content = entry.content ?? this.fromDisk(key, disk);
+      if (content === undefined) continue;
       files.push({ path: rename.get(key) ?? safePath(key), content, origin: entry.origin, versions: entry.versions });
     }
     return files;
   }
+
+  private fromDisk(key: string, disk: DiskReader | null): Uint8Array | undefined {
+    const onDisk = disk !== null && key.startsWith("/") ? disk(key) : undefined;
+    if (onDisk === undefined) {
+      this.warnings.push(`${key}: edited but never written in full in the conversation; content not recoverable`);
+      return undefined;
+    }
+    this.warnings.push(`${key}: edited but never written in full in the conversation; taken from disk as it is now`);
+    return onDisk;
+  }
 }
 
-/** Strips the longest common directory of absolute keys; other keys are only sanitized. */
-export function relativePaths(keys: readonly string[]): Map<string, string> {
-  const absolute = keys.filter((k) => k.startsWith("/"));
-  const result = new Map<string, string>();
+function commonDirectory(absolute: readonly string[]): string {
   let common: string[] | undefined;
   for (const key of absolute) {
     const dirs = posix.dirname(key).split("/");
@@ -80,7 +88,13 @@ export function relativePaths(keys: readonly string[]): Map<string, string> {
     while (i < common.length && i < dirs.length && common[i] === dirs[i]) i += 1;
     common = common.slice(0, i);
   }
-  const prefix = common === undefined ? "" : common.join("/");
+  return common === undefined ? "" : common.join("/");
+}
+
+/** Strips the longest common directory of absolute keys; other keys are only sanitized. */
+export function relativePaths(keys: readonly string[]): Map<string, string> {
+  const prefix = commonDirectory(keys.filter((k) => k.startsWith("/")));
+  const result = new Map<string, string>();
   for (const key of keys) {
     const relative = key.startsWith("/") ? key.slice(prefix.length) : key;
     result.set(key, safePath(relative));
