@@ -7,6 +7,6 @@
  * .tar.gz archive that people and agents can read. Standard library
  * only; runs directly under Node 22.18 or later without a build step.
  */
-import { main } from "./conversation-archive/cli.ts";
+import { main } from "./conversation-archive/main/main.ts";
 
 process.exitCode = main(process.argv.slice(2));
